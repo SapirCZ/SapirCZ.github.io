@@ -1,0 +1,72 @@
+name: Publish Chanziland
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_tag:
+        description: Release tag containing the checked Chanziland site bundle
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chanziland-pages
+  cancel-in-progress: false
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download and verify the website bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_TAG: ${{ inputs.bundle_tag }}
+        run: |
+          [[ "$BUNDLE_TAG" =~ ^site-[0-9]+\.[0-9]+\.[0-9]+-[a-z0-9]+$ ]]
+          gh release download "$BUNDLE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern chanziland-site.tar.gz --pattern chanziland-site.tar.gz.sha256
+          sha256sum -c chanziland-site.tar.gz.sha256
+          mkdir pages
+          python3 - <<'PY'
+          import tarfile
+          from pathlib import PurePosixPath
+
+          with tarfile.open("chanziland-site.tar.gz", "r:gz") as archive:
+              for entry in archive:
+                  path = PurePosixPath(entry.name)
+                  if path.is_absolute() or ".." in path.parts:
+                      raise ValueError(f"Invalid path: {entry.name}")
+                  if not path.parts or path.parts[0] != "chanziland-family":
+                      raise ValueError(f"Unexpected site path: {entry.name}")
+                  if not (entry.isdir() or entry.isfile()):
+                      raise ValueError(f"Unexpected site file type: {entry.name}")
+              archive.extractall("pages", filter="data")
+          PY
+          test -f pages/chanziland-family/index.html
+          test -f pages/chanziland-family/app-release.json
+          (
+            cd pages/chanziland-family/downloads
+            sha256sum -c ./*.apk.sha256
+          )
+          cat > pages/index.html <<'HTML'
+          <!doctype html><html lang="he" dir="rtl"><meta charset="utf-8">
+          <meta http-equiv="refresh" content="0; url=./chanziland-family/">
+          <title>חנצילנד</title><a href="./chanziland-family/">לחנצילנד</a></html>
+          HTML
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: pages
+  deploy:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4
